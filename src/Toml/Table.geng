@@ -173,6 +173,7 @@ import String
 import Toml.Ast as Ast exposing (Document, FloatValue)
 import Toml.Reason as Reason
 import Toml.Slot as Slot exposing (Slot(..))
+import Toml.Write as Write
 
 
 {-| A TOML table: keys to values, in no particular order.
@@ -233,6 +234,16 @@ type Origin
 -}
 type alias Error =
     { path : String
+    , keys : Array String
+    , line : Int
+    , reason : Reason
+    }
+
+
+{-| An error as the checks find it, before `fromDocument` says where: the
+path as its keys, which a dotted key's own dot does not split. -}
+type alias Problem =
+    { keys : Array String
     , reason : Reason
     }
 
@@ -340,8 +351,48 @@ judged without knowing what came before it.
 -}
 fromDocument : Document -> Result Error Table
 fromDocument doc =
-    Array.foldl step (Ok { root = emptyTable Explicit, current = [] }) doc.expressions
+    Array.indexedFoldl
+        (\index expression state ->
+            state
+                |> Result.andThen
+                    (\here ->
+                        step expression (Ok here)
+                            |> Result.mapError (\problem -> { at = index, problem = problem })
+                    )
+        )
+        (Ok { root = emptyTable Explicit, current = [] })
+        doc.expressions
         |> Result.map .root
+        |> Result.mapError
+            (\e ->
+                { path = join e.problem.keys
+                , keys = e.problem.keys
+                , line = lineOf doc e.at
+                , reason = e.problem.reason
+                }
+            )
+
+
+{-| The line, from 1, that expression `index` begins on: one more than the
+line ends written before it (the code review's LB3). Counted when there is an
+error, not for every expression. -}
+lineOf : Document -> Int -> Int
+lineOf doc index =
+    Array.takeFirst index doc.expressions
+        |> Array.foldl
+            (\expression n ->
+                String.foldl
+                    (\c k ->
+                        if c == '\n' then
+                            k + 1
+
+                        else
+                            k
+                    )
+                    n
+                    (Write.expression expression)
+            )
+            1
 
 
 type alias State =
@@ -350,7 +401,7 @@ type alias State =
     }
 
 
-step : Ast.Expression -> Result Error State -> Result Error State
+step : Ast.Expression -> Result Problem State -> Result Problem State
 step expression state =
     state
         |> Result.andThen
@@ -390,7 +441,7 @@ pathOf name =
 {-| `[a.b]`. The table may already exist, but only if nothing has defined it
 yet -- an implicit prefix from an earlier `[a.b.c]` is the one case where it can.
 -}
-defineTable : (path : Array String where Array.length path > 0) -> Table -> Result Error Table
+defineTable : (path : Array String where Array.length path > 0) -> Table -> Result Problem Table
 defineTable path root =
     updateAt HeaderWalk path root <| \existing ->
         when Slot.fromMaybe (existing) is
@@ -412,7 +463,7 @@ defineTable path root =
 on the end of one that headers built. An array that came from a `[ ... ]`
 literal is a different kind of thing and cannot be extended this way.
 -}
-appendTable : (path : Array String where Array.length path > 0) -> Table -> Result Error Table
+appendTable : (path : Array String where Array.length path > 0) -> Table -> Result Problem Table
 appendTable path root =
     updateAt HeaderWalk path root <| \existing ->
         when Slot.fromMaybe (existing) is
@@ -433,10 +484,10 @@ and then down the dotted key, where they are created as we go and marked as
 having come from a dotted key.
 
 -}
-insertPair : Array String -> (path : Array String where Array.length path > 0) -> Ast.Value -> Table -> Result Error Table
+insertPair : Array String -> (path : Array String where Array.length path > 0) -> Ast.Value -> Table -> Result Problem Table
 insertPair current path content root =
     lower content
-        |> Result.mapError (\reason -> { path = join path, reason = reason })
+        |> Result.mapError (\reason -> { keys = path, reason = reason })
         |> Result.andThen
             (\lowered ->
                 descendTo current root <| \table ->
@@ -470,12 +521,12 @@ An array of tables is entered at its last item, which is what makes `[a.b]`
 after `[[a]]` mean the `b` of the most recent `a`.
 
 -}
-descendTo : Array String -> Table -> (Table -> Result Error Table) -> Result Error Table
+descendTo : Array String -> Table -> (Table -> Result Problem Table) -> Result Problem Table
 descendTo path root change =
     descendHelp path [] root change
 
 
-descendHelp : Array String -> Array String -> Table -> (Table -> Result Error Table) -> Result Error Table
+descendHelp : Array String -> Array String -> Table -> (Table -> Result Problem Table) -> Result Problem Table
 descendHelp path seen root change =
     when Array.popFirst path is
         Nothing ->
@@ -502,12 +553,12 @@ descendHelp path seen root change =
 
                 Present _ ->
                     -- a value where the header named a table
-                    Err { path = join here, reason = NotATable }
+                    Err { keys = here, reason = NotATable }
 
                 Absent ->
                     -- a table the header did not build: said as the other
                     -- errors are, so that it is no puzzle if it ever is
-                    Err { path = join here, reason = NotATable }
+                    Err { keys = here, reason = NotATable }
 
 
 {-| Walk to the last segment of `path`, creating what is missing, and apply
@@ -518,7 +569,7 @@ updateAt :
     -> (path : Array String where Array.length path > 0)
     -> Table
     -> (Maybe Value -> Result Reason Value)
-    -> Result Error Table
+    -> Result Problem Table
 updateAt walk path table change =
     updateHelp walk path [] table change
 
@@ -529,7 +580,7 @@ updateHelp :
     -> Array String
     -> Table
     -> (Maybe Value -> Result Reason Value)
-    -> Result Error Table
+    -> Result Problem Table
 updateHelp walk path seen table change =
     -- A header and a key both have at least one segment.
     let
@@ -544,7 +595,7 @@ updateHelp walk path seen table change =
     in
     if Array.length rest == 0 then
         change (get name table)
-            |> Result.mapError (\reason -> { path = join here, reason = reason })
+            |> Result.mapError (\reason -> { keys = here, reason = reason })
             |> Result.map (\built -> put name built table)
 
     else
@@ -560,7 +611,7 @@ updateHelp walk path seen table change =
                         |> Result.map (\built -> put name (TableValue built) table)
 
                 else
-                    Err { path = join here, reason = TableIsClosed }
+                    Err { keys = here, reason = TableIsClosed }
 
             Present (TableArrayValue items) ->
                 when walk is
@@ -581,10 +632,10 @@ updateHelp walk path seen table change =
                     DottedWalk ->
                         -- A dotted key may not reach into an array of
                         -- tables that headers built.
-                        Err { path = join here, reason = TableIsClosed }
+                        Err { keys = here, reason = TableIsClosed }
 
             Present _ ->
-                Err { path = join here, reason = NotATable }
+                Err { keys = here, reason = NotATable }
 
 
 {-| The origin to give a table this walk has to create along the way.
@@ -706,7 +757,7 @@ lowerInline table =
         |> Result.mapError .reason
 
 
-inlineEntry : Ast.InlineEntry -> Result Error Table -> Result Error Table
+inlineEntry : Ast.InlineEntry -> Result Problem Table -> Result Problem Table
 inlineEntry entry soFar =
     let
         path =
@@ -716,7 +767,7 @@ inlineEntry entry soFar =
         |> Result.andThen
             (\built ->
                 lower entry.keyval.value
-                    |> Result.mapError (\reason -> { path = join path, reason = reason })
+                    |> Result.mapError (\reason -> { keys = path, reason = reason })
                     |> Result.andThen
                         (\lowered ->
                             updateAt DottedWalk path built <| \existing ->

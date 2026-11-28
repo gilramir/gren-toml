@@ -69,6 +69,17 @@ source =
     String.join "\n" before
 
 
+{-| What `Table.fromDocument` says of a source, or `Ok {}`. -}
+rejection : String -> Result Table.Error {}
+rejection text =
+    when Toml.parse text is
+        Ok doc ->
+            Table.fromDocument doc |> Result.map (\_ -> {})
+
+        Err _ ->
+            Ok {}
+
+
 {-| Read, change, write. The whole file comes back as a single string.
 -}
 edit : (Toml.Document -> Toml.Document) -> Result String String
@@ -508,6 +519,54 @@ editingSuite =
                             )
                         )
                         (edit (Edit.removeTable [ "server", "tls" ]))
+                    )
+            -- THE NEXT TABLE'S COMMENTS ARE ITS OWN (puritty's code review LB1)
+            , U.test "removing a table keeps the comment block over the next header" <| \_ ->
+                Task.succeed
+                    (Expect.equal
+                        (Ok "# my work machines\n[hosts.build]\nuser = \"me\"")
+                        (Toml.parse "[font]\nsize = 14\n\n# my work machines\n[hosts.build]\nuser = \"me\""
+                            |> Result.mapError (\_ -> "parse")
+                            |> Result.map (Edit.removeTable [ "font" ] >> Toml.toString)
+                        )
+                    )
+            -- A TABLE WRITTEN WITH DOTTED KEYS (LB2)
+            , U.test "removing a table written with dotted keys under a header" <| \_ ->
+                Task.succeed
+                    (Expect.equal
+                        (Ok "[hosts]\nother.user = \"you\"")
+                        (Toml.parse "[hosts]\nbuild.user = \"me\"\nbuild.port = 22\nother.user = \"you\""
+                            |> Result.mapError (\_ -> "parse")
+                            |> Result.map (Edit.removeTable [ "hosts", "build" ] >> Toml.toString)
+                        )
+                    )
+            , U.test "removing a table written with dotted keys at the top" <| \_ ->
+                Task.succeed
+                    (Expect.equal
+                        (Ok "hosts.other.user = \"you\"")
+                        (Toml.parse "hosts.build.user = \"me\"\nhosts.other.user = \"you\""
+                            |> Result.mapError (\_ -> "parse")
+                            |> Result.map (Edit.removeTable [ "hosts", "build" ] >> Toml.toString)
+                        )
+                    )
+            -- WHERE A REJECTION IS (LB3)
+            , U.test "a key defined twice says its keys and the second's line" <| \_ ->
+                Task.succeed
+                    (Expect.equal
+                        (Err { path = "a", keys = [ "a" ], line = 5, reason = Table.KeyDefinedTwice })
+                        (rejection "a = 1\n\n# c\nb = 2\na = 3")
+                    )
+            , U.test "the line counts a multi-line string's lines" <| \_ ->
+                Task.succeed
+                    (Expect.equal
+                        (Err { path = "k", keys = [ "k" ], line = 5, reason = Table.KeyDefinedTwice })
+                        (rejection "s = \"\"\"\nx\ny\"\"\"\nk = 1\nk = 2")
+                    )
+            , U.test "a quoted key with a dot is one key" <| \_ ->
+                Task.succeed
+                    (Expect.equal
+                        (Err { path = "a.b", keys = [ "a.b" ], line = 3, reason = Table.KeyDefinedTwice })
+                        (rejection "\"a.b\" = 1\na.b = 2\n\"a.b\" = 3")
                     )
             -- LOOKING AROUND
             , U.test "comments says which ones belong to a key" <| \_ ->

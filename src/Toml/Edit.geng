@@ -2202,16 +2202,27 @@ replacePart at name whole =
 that belong to the header.
 
 Sub-tables go too, since `[a.b]` is under `[a]`. An array of tables named by the
-path goes entirely, every item of it.
+path goes entirely, every item of it. So do keys whose dotted name puts them in
+the table, `build.user = "me"` under `[hosts]` or `hosts.build.user = "me"` at
+the top, as [`renameTable`](#renameTable) renames them.
+
+The comment block directly above the next header is that header's, and stays,
+though it sits below the removed table's last line. A comment after a blank line
+inside the removed table goes with it.
 
 -}
 removeTable : Array String -> Document -> Document
 removeTable path document =
     let
-        owned =
+        inside =
             Array.map2 (under path)
                 (headers document.expressions)
                 document.expressions
+
+        -- the comment block over a header that stays is that header's
+        -- (puritty's code review LB1)
+        owned =
+            Array.map2 (\i keep -> i && not keep) inside (leadsKeptHeader inside document.expressions)
 
         dropped =
             Array.map2 (||) owned (ownedBlockLeads owned document.expressions)
@@ -2277,8 +2288,9 @@ ownedBlockLeads owned expressions =
         |> Array.reverse
 
 
-{-| Whether an expression belongs to the table at `path`: the header itself, or
-anything the header is in effect for, or any table nested under it.
+{-| Whether an expression belongs to the table at `path`: the header itself,
+anything the header is in effect for, any table nested under it, or a key
+whose dotted name puts it there (the code review's LB2).
 -}
 under : Array String -> Array String -> Expression -> Bool
 under path header expression =
@@ -2286,8 +2298,46 @@ under path header expression =
         Header fields ->
             prefixOf path (Literal.path fields.header.key)
 
-        _ ->
+        Pair fields ->
+            prefixOf path header || prefixOf path (Array.prepend header (Literal.path fields.keyval.key))
+
+        Empty _ ->
             prefixOf path header
+
+
+{-| For each expression, whether it is a comment line of the block directly
+above a header that is not being removed: one pass from the end, as
+`ownedBlockLeads` is.
+-}
+leadsKeptHeader : Array Bool -> Array Expression -> Array Bool
+leadsKeptHeader removed expressions =
+    Array.indexedFoldr
+        (\index expression acc ->
+            let
+                leads =
+                    when expression.content is
+                        Empty fields ->
+                            fields.comment /= Nothing && acc.next
+
+                        _ ->
+                            False
+
+                -- what the line above sees: this is a header that stays, or a
+                -- comment that leads one
+                next =
+                    when expression.content is
+                        Header _ ->
+                            not (Maybe.withDefault (meant Reason.NoMore False) (Array.get index removed))
+
+                        _ ->
+                            leads
+            in
+            { next = next, out = Array.pushLast leads acc.out }
+        )
+        { next = False, out = [] }
+        expressions
+        |> .out
+        |> Array.reverse
 
 
 prefixOf : Array String -> Array String -> Bool

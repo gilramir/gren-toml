@@ -13,6 +13,15 @@ it.
   least one table, as `[[ ... ]]` headers build it.
 - `Toml.Literal.key` takes a key of at least one part. An empty array was the
   key `""` before; write `[ "" ]` for that.
+- `Toml.Edit.removeTable` keeps the comment block directly above the next
+  header, which is that header's, where it took it with the removed table. It
+  also removes a table written with dotted keys, `build.user = "me"` under
+  `[hosts]` or `hosts.build.user = "me"` at the top, which it left in place
+  before, though `renameTable` renamed it.
+- `Toml.Table.Error` says where: `keys`, the path as its keys (a quoted
+  key's dot does not split it, where `path`'s joined string cannot tell),
+  and `line`, the line from 1 that the rejected expression begins on. For a
+  key defined twice that is the second definition. `path` stays.
 - Inside: `geng checks` reports no fallback that can run unmarked, none that
   never runs, and nothing open. Each `meant` names a reason in `Toml.Reason`
   (malformed input, a key not in the document, an optional part not there,
