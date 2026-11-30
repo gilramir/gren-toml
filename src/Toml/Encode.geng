@@ -214,6 +214,7 @@ import Toml.Ast as Ast exposing
     )
 import Toml.Literal as Literal
 import Toml.Reason as Reason
+import Toml.Strings as Strings
 import Toml.Write as Write
 
 
@@ -244,6 +245,12 @@ value on the same line.
 
 Each string is the text *after* the `#`, the leading space included, because
 `# note` and `#note` are different files and neither is this module's to choose.
+
+A comment is one line, so text with line endings in it is written as one
+comment line for each of its lines, and a `trailing` comment, which has only the
+rest of its line, gets them joined by spaces. The characters a comment cannot
+hold, the control characters but tab, and DEL, are left out, as nothing can
+escape them there.
 
 There is no blank-line field here, unlike
 [`Toml.Edit.Comments`](Toml-Edit#Comments), for the reason the whole of [the
@@ -517,7 +524,7 @@ keyLine _ it =
                     , value = flatten it.value
                     }
                 , trailing = trailingSpace it.comments.trailing
-                , comment = Maybe.map (\text -> { text = text }) it.comments.trailing
+                , comment = Maybe.map (\text -> { text = Strings.commentLine text }) it.comments.trailing
                 }
             )
         )
@@ -548,7 +555,7 @@ block leading =
     else
         Array.prepend
             [ blank ]
-            (Array.map (\text -> line (Empty { comment = Just { text = text } })) leading)
+            (Array.map (\text -> line (Empty { comment = Just { text = text } })) (Array.mapAndFlatten Strings.commentLines leading))
 
 
 {-| `x = 1# note` is legal TOML and nobody writes it.
@@ -626,7 +633,7 @@ headerLine kind path comment =
             , wsAfter = ""
             }
         , trailing = trailingSpace comment
-        , comment = Maybe.map (\text -> { text = text }) comment
+        , comment = Maybe.map (\text -> { text = Strings.commentLine text }) comment
         }
 
 

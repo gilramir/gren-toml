@@ -21,6 +21,7 @@ import Array exposing (Array)
 import Basics exposing (..)
 import BigInt
 import Bytes
+import Bytes.Encode
 import Expect
 import Maybe exposing (Maybe(..))
 import Result exposing (Result(..))
@@ -412,6 +413,29 @@ editingSuite =
                             |> Result.mapError Toml.errorToString
                             |> Result.map (Edit.get [ "p", "x" ] >> Maybe.map rawOf)
                         )
+                    )
+            , U.test "a key only an earlier item has is not there in the last" <| \_ ->
+                Task.succeed
+                    (Expect.equal (Ok Nothing)
+                        (Toml.parse "[[peer]]\nx = 1\n[[peer]]\ny = 2\n"
+                            |> Result.mapError Toml.errorToString
+                            |> Result.map (Edit.get [ "peer", "x" ] >> Maybe.map rawOf)
+                        )
+                    )
+            , U.test "so set adds it to the last item rather than changing the first's" <| \_ ->
+                Task.succeed
+                    (Expect.equal (Ok "[[peer]]\nx = 1\n[[peer]]\ny = 2\nx = 3\n")
+                        (editing "[[peer]]\nx = 1\n[[peer]]\ny = 2\n" (Edit.set [ "peer", "x" ] (Edit.int 3)))
+                    )
+            , U.test "and remove leaves the earlier item's alone" <| \_ ->
+                Task.succeed
+                    (Expect.equal (Ok "[[peer]]\nx = 1\n[[peer]]\ny = 2\n")
+                        (editing "[[peer]]\nx = 1\n[[peer]]\ny = 2\n" (Edit.remove [ "peer", "x" ]))
+                    )
+            , U.test "a sub-table only an earlier item has is added to the last" <| \_ ->
+                Task.succeed
+                    (Expect.equal (Ok "[[peer]]\n[peer.tls]\nk = 1\n[[peer]]\ny = 2\n\n[peer.tls]\nk = 2\n")
+                        (editing "[[peer]]\n[peer.tls]\nk = 1\n[[peer]]\ny = 2\n" (Edit.set [ "peer", "tls", "k" ] (Edit.int 2)))
                     )
             -- REMOVING A KEY, AND ITS COMMENTS
             , U.test "removing a key takes the comment block above it" <| \_ ->
@@ -817,6 +841,15 @@ editingSuite =
                         (edit
                             (Edit.setComments [ "retries" ]
                                 { blankBefore = False, leading = [], trailing = Just " why so few" }
+                            )
+                        )
+                    )
+            , U.test "a comment with a line ending in it cannot start a key" <| \_ ->
+                Task.succeed
+                    (Expect.equal (Ok "# one\n# x = 2\na = 1 # two x = 3\n")
+                        (editing "a = 1\n"
+                            (Edit.setComments [ "a" ]
+                                { blankBefore = False, leading = [ " one\n x = 2" ], trailing = Just " two\n x = 3" }
                             )
                         )
                     )
@@ -1298,6 +1331,37 @@ editingSuite =
                             |> Result.map (Toml.toBytes >> Bytes.length)
                         )
                     )
+            , U.test "bytes that are not UTF-8 are reported where they are" <| \_ ->
+                Task.succeed
+                    (Expect.equal
+                        [ "line 2, column 9: expected valid UTF-8"
+                        , "line 3, column 1: expected valid UTF-8"
+                        , "line 1, column 5: expected valid UTF-8"
+                        , "line 1, column 5: expected valid UTF-8"
+                        , "line 1, column 6: expected valid UTF-8"
+                        , "line 2, column 1: expected valid UTF-8"
+                        ]
+                        (Array.map notUtf8At
+                            [ -- Latin-1's é
+                              [ chars "a = 1\nb = \"caf", byte 0xE9, chars "\"\n" ]
+                            -- EUC-KR's 가, after a line with a two-byte character
+                            , [ chars "a = \"é\"\n\n", byte 0xB0, byte 0xA1, chars "\n" ]
+                            -- an overlong NUL
+                            , [ chars "a = ", byte 0xC0, byte 0x80 ]
+                            -- a surrogate
+                            , [ chars "a = ", byte 0xED, byte 0xA0, byte 0x80 ]
+                            -- a sequence cut short, after a four-byte character
+                            , [ chars "a = ", byte 0xF0, byte 0x9F, byte 0x98, byte 0x80, byte 0xE2, byte 0x82 ]
+                            -- a byte order mark is not a column
+                            , [ byte 0xEF, byte 0xBB, byte 0xBF, chars "a = 1\n", byte 0xFF ]
+                            ]
+                        )
+                    )
+            , U.test "and a long file before the bad byte is no trouble" <| \_ ->
+                Task.succeed
+                    (Expect.equal "line 200001, column 3: expected valid UTF-8"
+                        (notUtf8At [ chars (String.repeat 200000 "a = 1\n"), chars "b=", byte 0xFF ])
+                    )
             , U.test "unless the String still has the mark, which parse then keeps too" <| \_ ->
                 Task.succeed
                     (Expect.equal (Ok ("\u{FEFF}" ++ source))
@@ -1723,6 +1787,27 @@ readComments path =
 
         Err _ ->
             { blankBefore = False, leading = [], trailing = Nothing }
+
+
+{-| The error `parseBytes` gives for these bytes, or what it gave instead. -}
+notUtf8At : Array Bytes.Encode.Encoder -> String
+notUtf8At pieces =
+    when Toml.parseBytes (Bytes.Encode.encode (Bytes.Encode.sequence pieces)) is
+        Ok _ ->
+            "parsed"
+
+        Err e ->
+            Toml.errorToString e
+
+
+chars : String -> Bytes.Encode.Encoder
+chars string =
+    Bytes.Encode.bytes (Bytes.fromString string)
+
+
+byte : UInt8 -> Bytes.Encode.Encoder
+byte =
+    Bytes.Encode.unsignedInt8
 
 
 rawOf : Ast.Value -> String

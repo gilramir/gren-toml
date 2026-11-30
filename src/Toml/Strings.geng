@@ -1,5 +1,7 @@
 module Toml.Strings exposing
     ( Kind(..)
+    , commentLine
+    , commentLines
     , delimiter
     , escape
     , isBareKey
@@ -54,7 +56,7 @@ A lone carriage return is still an error, in a string as everywhere else.
 The grammar's, exported because the parser needs the same ones to know where a
 literal ends and what a comment may contain.
 
-@docs isBasicUnescaped, isLiteralChar, isNonAscii, isCommentChar
+@docs isBasicUnescaped, isLiteralChar, isNonAscii, isCommentChar, commentLines, commentLine
 
 -}
 
@@ -167,7 +169,7 @@ value raw =
                         unescape { multiline = True } (String.toArray (trimNewline body))
 
 
-{-| How many of `delim` start at `index`.
+{-| How many of `delim` start at `index`, counting no further than three.
 
 `mlb-quotes` and `mll-quotes` are one or two of the delimiter character, so a
 multi-line body may contain runs of one or two of its own delimiter and is
@@ -177,11 +179,20 @@ quotes a string that starts with one.
 -}
 runLength : Char -> Array Char -> Int -> Int
 runLength delim chars index =
-    if Array.get index chars == Just delim then
-        1 + runLength delim chars (index + 1)
+    runFrom delim chars index 0
+
+
+{-| A loop rather than a recursion per character, and one that stops at three:
+three end a literal, which is all a caller asks, and a run of a few hundred
+thousand quotes in a damaged file would otherwise be as deep a recursion.
+-}
+runFrom : Char -> Array Char -> Int -> Int -> Int
+runFrom delim chars index found =
+    if found < 3 && Array.get index chars == Just delim then
+        runFrom delim chars (index + 1) (found + 1)
 
     else
-        0
+        found
 
 
 {-| A run of one or two delimiters inside a multi-line body is content. Three
@@ -527,6 +538,35 @@ isNonAscii char =
             Char.toCode char
     in
     (code >= 0x80 && code <= 0xD7FF) || (code >= 0xE000 && code <= 0x10FFFF)
+
+
+{-| The lines of a comment's text, each one a comment TOML can hold: split at
+its line endings, and without the characters a comment cannot have (the
+control characters but tab, and DEL), which nothing can escape there. A
+program's text goes into a file through this, so that a newline in it cannot
+end the comment and start a key.
+-}
+commentLines : String -> Array String
+commentLines text =
+    text
+        |> String.replace "\r\n" "\n"
+        |> String.replace "\r" "\n"
+        |> String.split "\n"
+        |> Array.map (String.keepIf isCommentChar)
+
+
+{-| A trailing comment's text, which has only the rest of its line: the lines
+of [`commentLines`](#commentLines) joined by a space, each after the first
+without the spaces it began with.
+-}
+commentLine : String -> String
+commentLine text =
+    when Array.popFirst (commentLines text) is
+        Just { first, rest } ->
+            String.join " " (Array.pushFirst first (Array.map String.trimLeft rest))
+
+        Nothing ->
+            meant Reason.NoMore text
 
 
 {-| `non-eol`: what may appear in a comment.

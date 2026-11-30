@@ -386,6 +386,47 @@ examplesSuite =
                         "this table is already complete and cannot be added to: temp_targets"
                         (rejected "[database]\ntemp_targets = { cpu = 79.5 }\ntemp_targets.gpu = 60\n")
                     )
+            , U.test "Parse: arrays nest 256 deep" <| \_ ->
+                Task.succeed
+                    (Expect.equal "accepted"
+                        (rejected ("a = " ++ String.repeat 256 "[" ++ String.repeat 256 "]" ++ "\n"))
+                    )
+            , U.test "Parse: and no deeper, which is a parse error with its line" <| \_ ->
+                Task.succeed
+                    (Expect.equal
+                        "syntax: line 1, column 262: expected arrays and inline tables nested no more than 256 deep"
+                        (rejected ("a = " ++ String.repeat 257 "[" ++ String.repeat 257 "]" ++ "\n"))
+                    )
+            , U.test "Parse: a hundred thousand of them is the same error, not a stack overflow" <| \_ ->
+                Task.succeed
+                    (Expect.equal True
+                        (String.startsWith "syntax: line 1, column 262:"
+                            (rejected ("a = " ++ String.repeat 100000 "[" ++ "\n"))
+                        )
+                    )
+            , U.test "Parse: inline tables count with arrays" <| \_ ->
+                Task.succeed
+                    (Expect.equal True
+                        (String.endsWith "expected arrays and inline tables nested no more than 256 deep"
+                            (rejected ("a = " ++ String.repeat 100000 "{b=" ++ "\n"))
+                        )
+                    )
+            , U.test "Parse: a run of 200,000 quotes is a parse error, not a stack overflow" <| \_ ->
+                Task.succeed
+                    (Expect.equal True
+                        (String.startsWith "syntax:" (rejected ("a = \"\"\"" ++ String.repeat 200000 "\"" ++ "\n")))
+                    )
+            , U.test "Table: year 0 is a date, as RFC 3339 allows any four digits" <| \_ ->
+                Task.succeed
+                    (Expect.equal "accepted" (rejected "d = 0000-01-01\nt = 0000-02-29T00:00:00Z\n"))
+            , U.test "Table: a header for a table a dotted key wrote into is refused" <| \_ ->
+                Task.succeed
+                    (Expect.equal "the table is defined twice: a.b"
+                        (rejected "[a.b.c]\n[a]\nb.x = 1\n[a.b]\n")
+                    )
+            , U.test "Table: but a header for a table a header only passed through is not" <| \_ ->
+                Task.succeed
+                    (Expect.equal "accepted" (rejected "[a.b.c]\n[a]\nx = 1\n[a.b]\ny = 2\n"))
             -- Toml.Decode
             , U.test "Decode: one value at a time" <| \_ ->
                 Task.succeed

@@ -162,9 +162,9 @@ the one the file happens to use:
 ## `int` is the one to read the docs for
 
 TOML integers have no width here: they are `BigInt`s, because a `BigInt` can
-hold `9223372036854775807` and a Gren `Int` cannot. [`int`](#int) therefore
-*fails* on a number too large to be exact as a Gren `Int` -- above 2^53 --
-rather than handing back a number that is nearly right. If you want the whole
+hold `9223372036854775807` and an `Int` cannot. [`int`](#int) therefore
+*fails* on a number outside the range of an `Int` rather than handing back a
+number that is nearly right. If you want the whole
 value, ask for [`bigInt`](#bigInt).
 
 @docs Decoder, Error
@@ -386,9 +386,8 @@ bool =
 
 {-| A TOML integer, as a Gren `Int`.
 
-Fails when the number is too big for one to hold exactly -- above 2^53, since a
-Gren `Int` is a double. That is a refusal rather than a rounding, and it is the
-whole reason [`bigInt`](#bigInt) exists.
+Fails when the number is outside the range of an `Int`. That is a refusal rather
+than a rounding, and it is the whole reason [`bigInt`](#bigInt) exists.
 
 -}
 int : Decoder Int

@@ -319,6 +319,28 @@ encodingSuite =
                             ]
                         )
                     )
+            , U.test "a comment with line endings in it is a comment line for each" <| \_ ->
+                Task.succeed
+                    (Expect.equal
+                        (lines [ "# What to listen on,", "# and why.", "port = 8080 # http or https", "" ])
+                        (Encode.toString
+                            [ field "port" (Encode.int 8080)
+                                |> Encode.commented
+                                    { leading = [ " What to listen on,\r\n and why." ], trailing = Just " http\nor https" }
+                            ]
+                        )
+                    )
+            , U.test "and the characters a comment cannot hold are left out" <| \_ ->
+                Task.succeed
+                    (Expect.equal
+                        (lines [ "# bell and delete", "port = 8080", "" ])
+                        (Encode.toString
+                            [ field "port" (Encode.int 8080)
+                                |> Encode.commented
+                                    { leading = [ " bell\u{0007} and\u{007F} delete" ], trailing = Nothing }
+                            ]
+                        )
+                    )
             , U.test "and no blank line when it is the first thing in the file" <| \_ ->
                 Task.succeed
                     (Expect.equal

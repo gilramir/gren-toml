@@ -381,6 +381,7 @@ import Toml.Ast as Ast exposing
 import Toml.Literal as Literal
 import Toml.Reason as Reason
 import Toml.Slot as Slot exposing (Slot(..))
+import Toml.Strings as Strings
 
 
 {-| A value on its way into a document, built by one of the functions at the
@@ -410,6 +411,12 @@ type alias Value =
 `leading` and `trailing` are the text *after* the `#`, the leading space
 included, because `# note` and `#note` are different files and neither is this
 module's to choose.
+
+A comment is one line, so text with line endings in it is written as one
+comment line for each of its lines, and a `trailing` comment, which has only the
+rest of its line, gets them joined by spaces. The characters a comment cannot
+hold, the control characters but tab, and DEL, are left out, as nothing can
+escape them there.
 
 `blankBefore` is whether an empty line sits above the block. It is here rather
 than left to whoever is writing the file because there is no other way to ask
@@ -727,7 +734,7 @@ setCommentsAt owner index wanted document =
                     , newline = Just (styleOf document)
                     }
                 )
-                wanted.leading
+                (Array.mapAndFlatten Strings.commentLines wanted.leading)
 
         start =
             firstOwned index document.expressions
@@ -804,7 +811,7 @@ setTrailingComment text expression =
                     meant Reason.NotGiven ""
 
         comment =
-            Maybe.map (\it -> { text = it }) text
+            Maybe.map (\it -> { text = Strings.commentLine it }) text
     in
     when expression.content is
         Pair fields ->
@@ -2445,12 +2452,16 @@ indexOf path document =
         owners =
             headers document.expressions
 
+        start =
+            itemStart path document.expressions
+
         flags =
             Array.indexedMap
                 (\index expression ->
                     when expression.content is
                         Pair fields ->
-                            Array.prepend (Array.getProven index owners) (Literal.path fields.keyval.key) == path
+                            index >= start
+                                && Array.prepend (Array.getProven index owners) (Literal.path fields.keyval.key) == path
 
                         _ ->
                             False
@@ -2458,6 +2469,34 @@ indexOf path document =
                 document.expressions
     in
     lastIndexWhere identity flags
+
+
+{-| Where the item of an array of tables that `path` runs through begins: the
+last `[[header]]` whose path `path` starts with, or the start of the document
+when it runs through none. A path names the last item ([what a path means
+here](#what-a-path-means-here)), so [`indexOf`](#indexOf) and
+[`lastOf`](#lastOf) look no earlier than this: after `[[peer]]` `x = 1`
+`[[peer]]` `y = 2`, the path `[ "peer", "x" ]` names no key, rather than the
+first item's.
+-}
+itemStart : Array String -> Array Expression -> Int
+itemStart path expressions =
+    let
+        opens expression =
+            when expression.content is
+                Header fields ->
+                    fields.header.kind == ArrayOfTables
+                        && prefixOf (Literal.path fields.header.key) path
+
+                _ ->
+                    False
+    in
+    when lastIndexWhere opens expressions is
+        Just at ->
+            at
+
+        Nothing ->
+            meant Reason.NoMore 0
 
 
 lastIndexWhere : (a -> Bool) -> (items : Array a) -> Maybe (i : Int where 0 <= i && i < Array.length items)
@@ -2693,10 +2732,14 @@ lastOf tablePath document =
         owners =
             headers document.expressions
 
+        start =
+            itemStart tablePath document.expressions
+
         flags =
             Array.indexedMap
                 (\index expression ->
-                    Array.getProven index owners == tablePath
+                    index >= start
+                        && Array.getProven index owners == tablePath
                         && (when expression.content is
                                 Empty _ ->
                                     False

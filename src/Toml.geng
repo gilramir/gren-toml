@@ -98,6 +98,7 @@ import Toml.Ast as Ast
 import Toml.Parse as Parse
 import Toml.Reason as Reason
 import Toml.Write as Write
+import UInt8
 
 
 {-| A parsed TOML file. See [`Toml.Ast.Document`](Toml-Ast#Document) for what is
@@ -168,7 +169,7 @@ parseBytes : Bytes -> Result Error Document
 parseBytes bytes =
     when Bytes.toString bytes is
         Nothing ->
-            meant Reason.FromOutside (Err { row = 1, col = 1, expecting = "valid UTF-8" })
+            meant Reason.FromOutside (Err (notUtf8 { byteAt = \index -> Maybe.map UInt8.toInt (Bytes.get index bytes), length = Bytes.length bytes }))
 
         Just text ->
             -- Geng's decode keeps every character, a leading U+FEFF included;
@@ -181,6 +182,104 @@ parseBytes bytes =
 
             else
                 parseDecoded text
+
+
+{-| The error for bytes that are not UTF-8, at the first sequence that is not:
+its line, counting line feeds before it from 1, and its column, counting the
+characters since the last one from 1, as a parse error would give them. A byte
+order mark is not counted, as the parser never sees it. A file saved in
+another encoding, EUC-KR or Latin-1, is usually valid for many lines before
+its first such character, and the line is where to look.
+-}
+notUtf8 : Source -> Error
+notUtf8 bytes =
+    let
+        start =
+            if Array.map bytes.byteAt [ 0, 1, 2 ] == [ Just 0xEF, Just 0xBB, Just 0xBF ] then
+                3
+
+            else
+                0
+
+        at index row col =
+            if index >= bytes.length then
+                -- every sequence was well formed, which Bytes.toString says
+                -- is not so: the end is the least wrong place to point at
+                { row = row, col = col, expecting = "valid UTF-8" }
+
+            else
+                when sequenceLength bytes index is
+                    Nothing ->
+                        meant Reason.FromOutside { row = row, col = col, expecting = "valid UTF-8" }
+
+                    Just width ->
+                        if bytes.byteAt index == Just 0x0A then
+                            at (index + 1) (row + 1) 1
+
+                        else
+                            at (index + width) row (col + 1)
+    in
+    at start 1 1
+
+
+{-| The bytes of a file, one at a time. -}
+type alias Source =
+    { byteAt : Int -> Maybe Int
+    , length : Int
+    }
+
+
+{-| How many bytes the UTF-8 sequence at `index` is, or `Nothing` when it is not
+one: the well-formed sequences of the Unicode Standard's table 3-7, which leave
+out overlong forms, surrogates and anything past U+10FFFF.
+-}
+sequenceLength : Source -> Int -> Maybe Int
+sequenceLength bytes index =
+    let
+        byte offset =
+            when bytes.byteAt (index + offset) is
+                Just found ->
+                    found
+
+                Nothing ->
+                    -- past the end, which no range below holds
+                    meant Reason.NoMore -1
+
+        within offset low high =
+            low <= byte offset && byte offset <= high
+
+        rest count =
+            Array.all (\offset -> within offset 0x80 0xBF) (Array.range 1 count)
+
+        first =
+            byte 0
+    in
+    if first <= 0x7F then
+        Just 1
+
+    else if 0xC2 <= first && first <= 0xDF && rest 1 then
+        Just 2
+
+    else if first == 0xE0 && within 1 0xA0 0xBF && within 2 0x80 0xBF then
+        Just 3
+
+    else if ((0xE1 <= first && first <= 0xEC) || first == 0xEE || first == 0xEF) && rest 2 then
+        Just 3
+
+    else if first == 0xED && within 1 0x80 0x9F && within 2 0x80 0xBF then
+        Just 3
+
+    else if first == 0xF0 && within 1 0x90 0xBF && within 2 0x80 0xBF && within 3 0x80 0xBF then
+        Just 4
+
+    else if 0xF1 <= first && first <= 0xF3 && rest 3 then
+        Just 4
+
+    else if first == 0xF4 && within 1 0x80 0x8F && within 2 0x80 0xBF && within 3 0x80 0xBF then
+        Just 4
+
+    else
+        Nothing
 
 
 {-| Read a TOML file from a string.

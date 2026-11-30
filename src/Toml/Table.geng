@@ -229,7 +229,10 @@ type Origin
 {-| Why a document does not mean anything, and where.
 
 `path` is the dotted key the trouble was at, so that a message can say
-`servers.alpha.ip` rather than "a key".
+`servers.alpha.ip` rather than "a key". `keys` is the same path as its keys,
+which a quoted key's own dot does not split (`"a.b".c` is `[ "a.b", "c" ]`).
+`line` is the line, counting from 1, that the rejected expression begins on:
+for a key defined twice, the second.
 
 -}
 type alias Error =
@@ -608,7 +611,7 @@ updateHelp walk path seen table change =
             Present (TableValue sub) ->
                 if passable walk sub then
                     updateHelp walk rest here sub change
-                        |> Result.map (\built -> put name (TableValue built) table)
+                        |> Result.map (\built -> put name (TableValue (passed walk built)) table)
 
                 else
                     Err { keys = here, reason = TableIsClosed }
@@ -648,6 +651,25 @@ created walk =
 
         DottedWalk ->
             Dotted
+
+
+{-| A table after this walk has passed through it. A dotted key that writes
+into a table nothing had defined yet, one an earlier `[a.b.c]` made on the way,
+defines it: after `[a]` and `b.x = 1`, a later `[a.b]` defines `a.b` a second
+time, as the spec's `fruit.apple` example says.
+-}
+passed : Walk -> Table -> Table
+passed walk (Table found) =
+    when walk is
+        DottedWalk ->
+            if found.origin == Implicit then
+                Table { found | origin = Dotted }
+
+            else
+                Table found
+
+        HeaderWalk ->
+            Table found
 
 
 {-| Whether this walk may pass *through* a table that already exists.
@@ -696,9 +718,9 @@ parsers built on machine integers and not to this one. The official suite agrees
 all 42 of its invalid integer cases are about underscores and leading zeroes, and
 not one of them is out of range.
 
-The width question is real, but it belongs one layer out. A Gren `Int` is a
-double and exact only to 2^53, so it is `Decode` -- asked for an `Int`, holding a
-number too big to be one -- that has to say no. `BigInt.fitsSigned 64` is there
+The width question is real, but it belongs one layer out. An `Int` has a range,
+so it is `Decode` -- asked for an `Int`, holding a number outside it -- that has
+to say no. `BigInt.fitsSigned 64` is there
 for a caller who wants the stricter reading.
 
 -}

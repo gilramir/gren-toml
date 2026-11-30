@@ -22,6 +22,23 @@ it.
   key's dot does not split it, where `path`'s joined string cannot tell),
   and `line`, the line from 1 that the rejected expression begins on. For a
   key defined twice that is the second definition. `path` stays.
+- A path through an array of tables names its last item in `Toml.Edit`'s
+  lookups, as documented: after `[[peer]]` `x = 1` `[[peer]]` `y = 2`,
+  `get [ "peer", "x" ]` is `Nothing` and `set` adds an `x` to the last item,
+  where both found the first item's.
+- A dotted key that writes into a table nothing had defined (one an earlier
+  `[a.b.c]` made on the way) defines it, so a later `[a.b]` header for it is
+  refused, as TOML's `fruit.apple` example says.
+- Arrays and inline tables nest at most 256 deep; deeper is a parse error with
+  its line, where a few thousand `[` overflowed the stack. A long run of quotes
+  after `"""` is counted in a loop, for the same reason.
+- A comment written by `Toml.Edit` or `Toml.Encode` is split at its line
+  endings, one comment line each (a trailing one joined by spaces), and loses
+  the characters a comment cannot hold, so a newline in it cannot start a key.
+- Bytes that are not UTF-8 are reported at the line and column of the first bad
+  sequence, rather than at line 1, column 1.
+- `Toml.Decode.int`'s documentation gives its limit as the range of an `Int`,
+  not 2^53, which was stock Gren's.
 - Inside: `geng checks` reports no fallback that can run unmarked, none that
   never runs, and nothing open. Each `meant` names a reason in `Toml.Reason`
   (malformed input, a key not in the document, an optional part not there,

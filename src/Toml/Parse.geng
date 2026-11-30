@@ -116,6 +116,7 @@ type Problem
     | MalformedString String
     | MalformedValue String
     | MalformedKey String
+    | NestedTooDeep
 
 
 {-| A one-line description of a problem, for an error message.
@@ -183,6 +184,9 @@ problemToString problem =
         MalformedKey raw ->
             "a key, but " ++ raw ++ " is not one"
 
+        NestedTooDeep ->
+            "arrays and inline tables nested no more than " ++ String.fromInt maxDepth ++ " deep"
+
 
 {-| How much a problem is worth reporting, when several were found at the same
 place.
@@ -213,6 +217,9 @@ rank problem =
             9
 
         MalformedKey _ ->
+            9
+
+        NestedTooDeep ->
             9
 
         ExpectingExpression ->
@@ -364,7 +371,7 @@ contentOfLine =
             |> P.keep (optional comment)
         , P.succeed
             (\pair trailing note -> Pair { keyval = pair, trailing = trailing, comment = note })
-            |> P.keep keyval
+            |> P.keep (keyvalAt 0)
             |> P.keep ws
             |> P.keep (optional comment)
         , P.succeed (\note -> Empty { comment = note })
@@ -571,8 +578,8 @@ bracketed kind open close =
 
 {-| `keyval = key keyval-sep val`, where `keyval-sep = ws %x3D ws`.
 -}
-keyval : P KeyVal
-keyval =
+keyvalAt : Int -> P KeyVal
+keyvalAt depth =
     P.succeed
         (\name before after content ->
             { key = name, wsBeforeEq = before, wsAfterEq = after, value = content }
@@ -581,7 +588,7 @@ keyval =
         |> P.keep ws
         |> P.skip (P.chompChar '=' ExpectingEquals)
         |> P.keep ws
-        |> P.keep value
+        |> P.keep (valueAt depth)
 
 
 -- VALUES
@@ -594,15 +601,37 @@ so they share a branch that chomps the whole literal and asks the readers what
 it is.
 
 -}
-value : P Value
-value =
+valueAt : Int -> P Value
+valueAt depth =
     P.oneOf
         [ stringValue
         , booleanValue
-        , arrayValue
-        , inlineTableValue
+        , arrayValue depth
+        , inlineTableValue depth
         , numberOrDateTime
         ]
+
+
+{-| How deep arrays and inline tables may nest, `[[[...]]]` or `{a={a={...}}}`,
+counted together. Each level is a recursion in the parser, and again when the
+document is lowered and written, so a file of a few thousand `[` would end the
+program with a stack overflow rather than a parse error with a line: on node,
+Geng's build of this parser reached 1,000 levels and overflowed by 2,000. 256 is
+what other TOML libraries allow (toml++'s default), and no settings file needs
+more than a few.
+-}
+maxDepth : Int
+maxDepth =
+    256
+
+
+{-| An opening bracket or brace past [`maxDepth`](#maxDepth): refused where it
+is, after the bracket.
+-}
+tooDeep : Char -> Problem -> P a
+tooDeep opening expecting =
+    P.chompChar opening expecting
+        |> P.andThen (\_ -> P.problem NestedTooDeep)
 
 
 stringValue : P Value
@@ -868,22 +897,26 @@ multiLineStep delim escapes =
 
 {-| `array = array-open [ array-values ] ws-comment-newline array-close`.
 -}
-arrayValue : P Value
-arrayValue =
-    P.succeed (\lit -> ArrayVal lit)
-        |> P.skip (P.chompChar '[' ExpectingArrayOpen)
-        |> P.keep (P.loop [] arrayStep)
+arrayValue : Int -> P Value
+arrayValue depth =
+    if depth >= maxDepth then
+        tooDeep '[' ExpectingArrayOpen
+
+    else
+        P.succeed (\lit -> ArrayVal lit)
+            |> P.skip (P.chompChar '[' ExpectingArrayOpen)
+            |> P.keep (P.loop [] (arrayStep (depth + 1)))
 
 
-arrayStep : Array ArrayElement -> P (Step (Array ArrayElement) ArrayLit)
-arrayStep found =
+arrayStep : Int -> Array ArrayElement -> P (Step (Array ArrayElement) ArrayLit)
+arrayStep depth found =
     trivia
         |> P.andThen
             (\before ->
                 P.oneOf
                     [ P.chompChar ']' ExpectingArrayClose
                         |> P.map (\_ -> Done { elements = found, trailing = before })
-                    , value
+                    , valueAt depth
                         |> P.andThen (\content -> arrayTail found before content)
                     ]
             )
@@ -916,22 +949,26 @@ arrayTail found before content =
 {-| `inline-table`, which since TOML 1.1 has the same shape as an array:
 newlines, comments and a trailing comma are all allowed between the braces.
 -}
-inlineTableValue : P Value
-inlineTableValue =
-    P.succeed (\table -> InlineTableVal table)
-        |> P.skip (P.chompChar '{' ExpectingInlineTableOpen)
-        |> P.keep (P.loop [] inlineStep)
+inlineTableValue : Int -> P Value
+inlineTableValue depth =
+    if depth >= maxDepth then
+        tooDeep '{' ExpectingInlineTableOpen
+
+    else
+        P.succeed (\table -> InlineTableVal table)
+            |> P.skip (P.chompChar '{' ExpectingInlineTableOpen)
+            |> P.keep (P.loop [] (inlineStep (depth + 1)))
 
 
-inlineStep : Array InlineEntry -> P (Step (Array InlineEntry) InlineTable)
-inlineStep found =
+inlineStep : Int -> Array InlineEntry -> P (Step (Array InlineEntry) InlineTable)
+inlineStep depth found =
     trivia
         |> P.andThen
             (\before ->
                 P.oneOf
                     [ P.chompChar '}' ExpectingInlineTableClose
                         |> P.map (\_ -> Done { entries = found, trailing = before })
-                    , keyval
+                    , keyvalAt depth
                         |> P.andThen (\pair -> inlineTail found before pair)
                     ]
             )
